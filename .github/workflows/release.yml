@@ -1,0 +1,84 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v"
+        required: true
+        default: "0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $version = "${{ github.event.inputs.version }}"
+          } else {
+            $version = "${{ github.ref_name }}".TrimStart("v")
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=v$version" >> $env:GITHUB_OUTPUT
+
+      - name: Generate app icon
+        shell: pwsh
+        run: ./build/Generate-AppIcon.ps1
+
+      - name: Restore
+        shell: pwsh
+        run: dotnet restore ./LyricsSync.sln -p:NuGetAudit=false
+
+      - name: Test
+        shell: pwsh
+        run: dotnet test ./LyricsSync.sln -c Release --no-restore -p:NuGetAudit=false
+
+      - name: Build portable package
+        shell: pwsh
+        run: ./build/Publish-Release.ps1 -Version "${{ steps.version.outputs.version }}"
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          & $iscc ".\installer\LyricsSync.iss" "/DMyAppVersion=${{ steps.version.outputs.version }}"
+
+      - name: Publish GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.version.outputs.tag }}"
+          $assets = @(
+            "artifacts\release\LyricsSync-v${{ steps.version.outputs.version }}-portable.zip",
+            "artifacts\release\LyricsSync-Setup-v${{ steps.version.outputs.version }}.exe"
+          )
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag $assets --title "LyricsSync $tag" --generate-notes
+          } else {
+            gh release upload $tag $assets --clobber
+          }
